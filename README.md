@@ -8,6 +8,44 @@ Node.js profiling library that automatically uploads heap profiles to Polar Sign
 npm install @polarsignals/pprof
 ```
 
+## Node.js versions and pointer compression
+
+Heap profiling and near-OOM uploads are tested on Node.js 22 and 26. Builds
+with V8 pointer compression need a native profiler compiled against that exact
+Node.js build. The npm package's stock Node.js prebuilds are ABI-incompatible
+and can crash when used with pointer compression.
+
+`@datadog/pprof` is pinned to 5.19.0 because 5.20.0 introduces an
+OpenTelemetry context integration that rejects pointer-compressed V8 layouts.
+Keep the pin until that integration supports this layout or can be disabled.
+
+For [Node Caged](https://github.com/platformatic/node-caged), run this package's
+explicit rebuild command in a build stage. It fetches and verifies the pinned
+Datadog source commit, installs its locked build dependencies, and compiles
+against the image's own headers. Datadog's npm tarball omits native sources,
+so `npm rebuild` alone is insufficient:
+
+```dockerfile
+FROM platformatic/node-caged:26.13.0-slim AS deps
+RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ git
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci && node node_modules/@polarsignals/pprof/rebuild-native.js
+
+FROM platformatic/node-caged:26.13.0-slim
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+CMD ["node", "index.js"]
+```
+
+For other custom Node.js builds, run the command with that runtime's `node`
+and `npm` on `PATH`, and set `npm_config_nodedir` to the prefix containing its
+`include/node` headers and configuration. The rebuild runs only when invoked
+explicitly; it is not an install hook.
+Rebuild whenever the Node.js version or V8 build configuration changes; do not
+copy a native binary from a stock Node.js build.
+
 ## Usage
 
 ```javascript
@@ -51,6 +89,9 @@ The bearer token is read exclusively from `POLARSIGNALS_TOKEN` env var.
 ## `heapProfiler.encodedProfile(options?)`
 
 Returns a gzipped pprof Buffer for ad-hoc serving (e.g. a `/debug/pprof/allocs` endpoint).
+
+Local source-map consumers are destroyed after each profile, including when
+collection or encoding fails, to release their WASM allocations between scrapes.
 
 | Field                 | Type       | Default | Description                                                                                                                                                                                                                          |
 | --------------------- | ---------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
